@@ -72,7 +72,7 @@ Open a topic below, or use its ID with `man` on the device, for example
 - `solaros.version()`: return the firmware version.
 - `solaros.should_exit()`: return whether the foreground app was asked to exit.
 - `solaros.tick_interval([ms])`: get or set the foreground event-pump interval in milliseconds. Pass `0` to restore the 25 ms default.
-- `solaros.sleep_ms(ms)`: request explicit light sleep for 1 through 3600000 ms. Returns the wake cause (`"timer"`, `"ext1"`, `"key"`, or `"rtc"`), `"rejected"` when the request cannot sleep (including a stopping app), or `"usb"` when a USB host is attached. It uses the explicit sleep path, shares one timer enable with the nearest scheduled wake, and returns immediately without sleeping when a USB host is attached. `power status` counts these explicit sleeps only, not automatic tickless idle.
+- `solaros.sleep_ms(ms)`: request explicit light sleep for 1 through 3600000 ms. Returns the wake cause (`"timer"`, `"ext1"`, `"key"`, or `"rtc"`), `"rejected"` when the request cannot sleep (including a stopping app), or `"usb"` when a USB host is attached. It uses the explicit sleep path, shares one timer enable with the nearest scheduled wake, and returns immediately without sleeping when a USB host is attached. The main runtime services requests from both display and port-shell Lua apps. `power status` counts these explicit sleeps only, not automatic tickless idle.
 - `solaros.battery_status()`: short battery status table or `nil` when battery support is compiled.
 - `solaros.wifi_status()`: short Wi-Fi status table when Wi-Fi support is compiled.
 - `solaros.environment()`: temperature and humidity table or `nil` when environmental sensor support is compiled.

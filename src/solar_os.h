@@ -194,7 +194,7 @@ bool solar_os_context_take_exit_result(solar_os_context_t *ctx,
                                        int *exit_code);
 void solar_os_context_request_sleep(solar_os_context_t *ctx);
 bool solar_os_context_take_sleep_request(solar_os_context_t *ctx);
-void solar_os_context_request_sleep_until(solar_os_context_t *ctx,
+bool solar_os_context_request_sleep_until(solar_os_context_t *ctx,
                                           uint32_t duration_ms);
 bool solar_os_context_take_sleep_until_request(solar_os_context_t *ctx,
                                                uint32_t *duration_ms);

@@ -1314,7 +1314,10 @@ static int solua_solaros_sleep_ms(lua_State *L)
         return 1;
     }
 
-    solar_os_context_request_sleep_until(solua.ctx, duration_ms);
+    if (!solar_os_context_request_sleep_until(solua.ctx, duration_ms)) {
+        lua_pushstring(L, solar_os_sleep_result_name(SOLAR_OS_SLEEP_RESULT_REJECTED));
+        return 1;
+    }
     for (;;) {
         solar_os_sleep_result_t result = SOLAR_OS_SLEEP_RESULT_REJECTED;
         if (solar_os_context_take_sleep_until_result(solua.ctx, &result)) {

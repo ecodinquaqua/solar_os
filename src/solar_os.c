@@ -19,6 +19,24 @@
 
 static const char *TAG = "solar_os";
 
+/* Only the main runtime can enter explicit sleep. App contexts such as port
+ * shells can issue a sleep-until request, so keep a single owner slot that the
+ * main loop consumes and the requesting context polls for its result. */
+static portMUX_TYPE sleep_until_lock = portMUX_INITIALIZER_UNLOCKED;
+static solar_os_context_t *sleep_until_owner;
+
+static void sleep_until_forget_context(solar_os_context_t *ctx)
+{
+    if (ctx == NULL) {
+        return;
+    }
+    portENTER_CRITICAL(&sleep_until_lock);
+    if (sleep_until_owner == ctx) {
+        sleep_until_owner = NULL;
+    }
+    portEXIT_CRITICAL(&sleep_until_lock);
+}
+
 static _Thread_local solar_os_application_scope_t application_scope;
 
 void solar_os_application_scope_enter(solar_os_application_scope_t *scope,
@@ -242,6 +260,7 @@ void solar_os_context_init(solar_os_context_t *ctx,
         return;
     }
 
+    sleep_until_forget_context(ctx);
     ctx->terminal = terminal;
     ctx->gfx = gfx;
     ctx->shell_io = NULL;
@@ -503,6 +522,7 @@ esp_err_t solar_os_context_request_launch_ex(solar_os_context_t *ctx,
         }
     }
 
+    sleep_until_forget_context(ctx);
     char launch_cwd[sizeof(ctx->launch_cwd)] = {0};
     if (ctx->shell_session != NULL) {
         const esp_err_t error = solar_os_shell_resolve_path(ctx, NULL, launch_cwd, sizeof(launch_cwd));
@@ -616,32 +636,43 @@ bool solar_os_context_take_sleep_request(solar_os_context_t *ctx)
     return true;
 }
 
-void solar_os_context_request_sleep_until(solar_os_context_t *ctx,
+bool solar_os_context_request_sleep_until(solar_os_context_t *ctx,
                                           uint32_t duration_ms)
 {
     if (ctx == NULL || !solar_os_sleep_duration_valid(duration_ms)) {
-        return;
+        return false;
     }
-    __atomic_store_n(&ctx->sleep_until_completed, false, __ATOMIC_RELEASE);
-    __atomic_store_n(&ctx->sleep_until_result,
-                     SOLAR_OS_SLEEP_RESULT_NONE,
-                     __ATOMIC_RELAXED);
+    portENTER_CRITICAL(&sleep_until_lock);
+    if (sleep_until_owner != NULL) {
+        portEXIT_CRITICAL(&sleep_until_lock);
+        return false;
+    }
+    ctx->sleep_until_result = SOLAR_OS_SLEEP_RESULT_NONE;
+    ctx->sleep_until_completed = false;
     ctx->sleep_until_ms = duration_ms;
-    __atomic_store_n(&ctx->sleep_until_requested, true, __ATOMIC_RELEASE);
+    ctx->sleep_until_requested = true;
+    sleep_until_owner = ctx;
+    portEXIT_CRITICAL(&sleep_until_lock);
+    return true;
 }
 
 bool solar_os_context_take_sleep_until_request(solar_os_context_t *ctx,
                                                uint32_t *duration_ms)
 {
-    if (ctx == NULL ||
-        !__atomic_exchange_n(&ctx->sleep_until_requested, false,
-                             __ATOMIC_ACQ_REL)) {
-        return false;
+    /* The runtime owner polls any app context's pending request; only one
+     * explicit sleep can run at a time. */
+    (void)ctx;
+    bool taken = false;
+    portENTER_CRITICAL(&sleep_until_lock);
+    if (sleep_until_owner != NULL && sleep_until_owner->sleep_until_requested) {
+        sleep_until_owner->sleep_until_requested = false;
+        if (duration_ms != NULL) {
+            *duration_ms = sleep_until_owner->sleep_until_ms;
+        }
+        taken = true;
     }
-    if (duration_ms != NULL) {
-        *duration_ms = ctx->sleep_until_ms;
-    }
-    return true;
+    portEXIT_CRITICAL(&sleep_until_lock);
+    return taken;
 }
 
 bool solar_os_context_cancel_sleep_until_request(solar_os_context_t *ctx)
@@ -649,34 +680,53 @@ bool solar_os_context_cancel_sleep_until_request(solar_os_context_t *ctx)
     if (ctx == NULL) {
         return false;
     }
-    return __atomic_exchange_n(&ctx->sleep_until_requested, false,
-                               __ATOMIC_ACQ_REL);
+    bool cancelled = false;
+    portENTER_CRITICAL(&sleep_until_lock);
+    if (sleep_until_owner == ctx && ctx->sleep_until_requested) {
+        ctx->sleep_until_requested = false;
+        ctx->sleep_until_completed = false;
+        ctx->sleep_until_result = SOLAR_OS_SLEEP_RESULT_NONE;
+        sleep_until_owner = NULL;
+        cancelled = true;
+    }
+    portEXIT_CRITICAL(&sleep_until_lock);
+    return cancelled;
 }
 
 bool solar_os_context_take_sleep_until_result(
     solar_os_context_t *ctx,
     solar_os_sleep_result_t *result)
 {
-    if (ctx == NULL ||
-        !__atomic_load_n(&ctx->sleep_until_completed, __ATOMIC_ACQUIRE)) {
+    if (ctx == NULL) {
         return false;
     }
-    if (result != NULL) {
-        *result = __atomic_load_n(&ctx->sleep_until_result, __ATOMIC_RELAXED);
+    bool taken = false;
+    portENTER_CRITICAL(&sleep_until_lock);
+    if (sleep_until_owner == ctx && ctx->sleep_until_completed) {
+        if (result != NULL) {
+            *result = ctx->sleep_until_result;
+        }
+        ctx->sleep_until_completed = false;
+        ctx->sleep_until_result = SOLAR_OS_SLEEP_RESULT_NONE;
+        ctx->sleep_until_requested = false;
+        sleep_until_owner = NULL;
+        taken = true;
     }
-    __atomic_store_n(&ctx->sleep_until_completed, false, __ATOMIC_RELEASE);
-    return true;
+    portEXIT_CRITICAL(&sleep_until_lock);
+    return taken;
 }
 
 void solar_os_context_complete_sleep_until(
     solar_os_context_t *ctx,
     solar_os_sleep_result_t result)
 {
-    if (ctx == NULL) {
-        return;
+    (void)ctx;
+    portENTER_CRITICAL(&sleep_until_lock);
+    if (sleep_until_owner != NULL) {
+        sleep_until_owner->sleep_until_result = result;
+        sleep_until_owner->sleep_until_completed = true;
     }
-    __atomic_store_n(&ctx->sleep_until_result, result, __ATOMIC_RELAXED);
-    __atomic_store_n(&ctx->sleep_until_completed, true, __ATOMIC_RELEASE);
+    portEXIT_CRITICAL(&sleep_until_lock);
 }
 
 void solar_os_context_request_deep_sleep(solar_os_context_t *ctx)

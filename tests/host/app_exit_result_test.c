@@ -135,6 +135,31 @@ int main(void)
     assert(solar_os_context_request_launch(&ctx, &app, 3, relative_args) == ESP_OK);
     assert(strcmp(ctx.launch_cwd, "/sdcard/amiga") == 0);
     assert(strcmp(ctx.argv[1], "kick13.rom") == 0 && strcmp(ctx.argv[2], "workbench.adf") == 0);
+
+    solar_os_context_t app_ctx;
+    solar_os_context_init(&app_ctx, NULL, NULL);
+    solar_os_sleep_result_t wake = SOLAR_OS_SLEEP_RESULT_NONE;
+    uint32_t duration_ms = 0;
+    assert(!solar_os_context_request_sleep_until(&app_ctx, 0U));
+    assert(solar_os_context_request_sleep_until(&app_ctx, 5000U));
+    assert(!solar_os_context_request_sleep_until(&ctx, 1000U));
+    assert(solar_os_context_take_sleep_until_request(&ctx, &duration_ms));
+    assert(duration_ms == 5000U);
+    solar_os_context_complete_sleep_until(&ctx, SOLAR_OS_SLEEP_RESULT_USB);
+    assert(!solar_os_context_take_sleep_until_result(&ctx, &wake));
+    assert(solar_os_context_take_sleep_until_result(&app_ctx, &wake));
+    assert(wake == SOLAR_OS_SLEEP_RESULT_USB);
+
+    assert(solar_os_context_request_sleep_until(&app_ctx, 1234U));
+    assert(!solar_os_context_cancel_sleep_until_request(&ctx));
+    assert(solar_os_context_cancel_sleep_until_request(&app_ctx));
+    assert(!solar_os_context_take_sleep_until_request(&ctx, &duration_ms));
+    assert(!solar_os_context_take_sleep_until_result(&app_ctx, &wake));
+
+    assert(solar_os_context_request_sleep_until(&app_ctx, 4321U));
+    solar_os_context_init(&app_ctx, NULL, NULL);
+    assert(solar_os_context_request_sleep_until(&ctx, 4321U));
+    assert(solar_os_context_cancel_sleep_until_request(&ctx));
     puts("app exit result tests passed");
     return 0;
 }
