@@ -1675,6 +1675,7 @@ static const char * const power_profile_values[] = {
     "balanced",
     "battery",
     "lowpower",
+    "auto",
 };
 static const char * const power_idle_values[] = {"off"};
 
