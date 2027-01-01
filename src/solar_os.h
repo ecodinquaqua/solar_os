@@ -9,6 +9,7 @@
 #include "solar_os_application_types_v1.h"
 #include "solar_os_native_application_events_abi.h"
 #include "solar_os_native_application_lifecycle_abi.h"
+#include "solar_os_sleep.h"
 
 #define SOLAR_OS_APP_ARG_MAX 8
 #define SOLAR_OS_APP_ARG_LEN 160
@@ -55,6 +56,10 @@ typedef struct solar_os_context {
     bool sleep_requested;
     bool deep_sleep_requested;
     bool suspend_requested;
+    bool sleep_until_requested;
+    uint32_t sleep_until_ms;
+    bool sleep_until_completed;
+    solar_os_sleep_result_t sleep_until_result;
     solar_os_session_request_type_t session_request;
     uint8_t session_request_id;
     solar_os_session_list_fn session_list_fn;
@@ -189,6 +194,17 @@ bool solar_os_context_take_exit_result(solar_os_context_t *ctx,
                                        int *exit_code);
 void solar_os_context_request_sleep(solar_os_context_t *ctx);
 bool solar_os_context_take_sleep_request(solar_os_context_t *ctx);
+void solar_os_context_request_sleep_until(solar_os_context_t *ctx,
+                                          uint32_t duration_ms);
+bool solar_os_context_take_sleep_until_request(solar_os_context_t *ctx,
+                                               uint32_t *duration_ms);
+bool solar_os_context_cancel_sleep_until_request(solar_os_context_t *ctx);
+bool solar_os_context_take_sleep_until_result(
+    solar_os_context_t *ctx,
+    solar_os_sleep_result_t *result);
+void solar_os_context_complete_sleep_until(
+    solar_os_context_t *ctx,
+    solar_os_sleep_result_t result);
 void solar_os_context_request_deep_sleep(solar_os_context_t *ctx);
 bool solar_os_context_take_deep_sleep_request(solar_os_context_t *ctx);
 void solar_os_context_request_suspend(solar_os_context_t *ctx);

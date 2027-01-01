@@ -1302,6 +1302,34 @@ static int solua_solaros_tick_interval(lua_State *L)
     return 1;
 }
 
+static int solua_solaros_sleep_ms(lua_State *L)
+{
+    const uint32_t duration_ms = solua_check_u32(L, 1);
+    if (duration_ms > SOLAR_OS_SLEEP_MS_MAX) {
+        return luaL_error(L, "sleep limited to 3600000 ms");
+    }
+    if (solua.ctx == NULL || !solar_os_sleep_duration_valid(duration_ms) ||
+        solua_should_cancel(NULL)) {
+        lua_pushstring(L, solar_os_sleep_result_name(SOLAR_OS_SLEEP_RESULT_REJECTED));
+        return 1;
+    }
+
+    solar_os_context_request_sleep_until(solua.ctx, duration_ms);
+    for (;;) {
+        solar_os_sleep_result_t result = SOLAR_OS_SLEEP_RESULT_REJECTED;
+        if (solar_os_context_take_sleep_until_result(solua.ctx, &result)) {
+            lua_pushstring(L, solar_os_sleep_result_name(result));
+            return 1;
+        }
+        if (solua_should_cancel(NULL) &&
+            solar_os_context_cancel_sleep_until_request(solua.ctx)) {
+            lua_pushstring(L, solar_os_sleep_result_name(SOLAR_OS_SLEEP_RESULT_REJECTED));
+            return 1;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
 #if SOLAR_OS_PACKAGE_SERVICE_BATTERY
 static int solua_solaros_battery_status(lua_State *L)
 {
@@ -7742,6 +7770,7 @@ static void solua_open_solaros(lua_State *L)
     solua_set_func(L, solaros, "version", solua_solaros_version);
     solua_set_func(L, solaros, "should_exit", solua_solaros_should_exit);
     solua_set_func(L, solaros, "tick_interval", solua_solaros_tick_interval);
+    solua_set_func(L, solaros, "sleep_ms", solua_solaros_sleep_ms);
 #if SOLAR_OS_PACKAGE_SERVICE_BATTERY
     solua_set_func(L, solaros, "battery_status", solua_solaros_battery_status);
 #endif

@@ -250,6 +250,8 @@ static solar_os_input_source_t key_input_source;
 static bool deferred_sleep_pending;
 static bool deferred_sleep_deep;
 static char deferred_sleep_reason[SLEEP_REASON_MAX];
+static uint64_t deferred_sleep_app_wake_us;
+static bool deferred_sleep_app_pending;
 static uint32_t suspend_input_key_press_generation;
 #if SOLAR_OS_PACKAGE_SERVICE_BLE
 static uint32_t suspend_ble_wake_generation;
@@ -1120,6 +1122,8 @@ static esp_err_t shutdown_step(solar_os_shutdown_stage_t stage, void *user)
     switch (stage) {
     case SOLAR_OS_SHUTDOWN_WAKE:
         deferred_sleep_pending = false;
+        deferred_sleep_app_pending = false;
+        deferred_sleep_app_wake_us = 0;
         if (board_has(SOLAR_OS_BOARD_CAP_KEY) &&
             !wait_key_released_stable(KEY_RELEASE_STABLE_MS, KEY_RELEASE_STABLE_TIMEOUT_MS)) {
             return ESP_ERR_NOT_FINISHED;
@@ -1251,25 +1255,38 @@ static bool usb_host_connected(void)
     return status.connected;
 }
 
-static void enter_sleep(const char *reason, bool deep_sleep)
+static void sleep_setup_cancel(int rtc_wake_gpio)
 {
-    if (!deep_sleep && usb_host_connected()) {
+    (void)esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    if (rtc_wake_gpio != SOLAR_OS_RTC_INTERRUPT_GPIO_NONE) {
+        (void)rtc_gpio_deinit((gpio_num_t)rtc_wake_gpio);
+    }
+    (void)esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_AUTO);
+    sleep_wake_restore_gpio();
+    (void)solar_os_power_end_explicit_sleep();
+}
+
+static solar_os_sleep_result_t enter_sleep_with_deadline(const char *reason,
+                                                        bool deep_sleep,
+                                                        uint64_t app_wake_us)
+{
+    if (!deep_sleep && !solar_os_sleep_usb_gate(usb_host_connected())) {
         SOLAR_OS_LOGI(TAG, "%s: light sleep refused: USB host connected", reason);
-        return;
+        return SOLAR_OS_SLEEP_RESULT_USB;
     }
     if (!SLEEP_WAKE_AVAILABLE) {
         SOLAR_OS_LOGW(TAG,
                       "%s: %s needs a configured wake source",
                       reason,
                       deep_sleep ? "deep sleep" : "light sleep");
-        return;
+        return SOLAR_OS_SLEEP_RESULT_REJECTED;
     }
 
     key_release_action = SOLAR_OS_POWER_KEY_ACTION_OFF;
     esp_err_t err = sleep_wake_configure_gpio();
     if (err != ESP_OK) {
         SOLAR_OS_LOGW(TAG, "%s: wake GPIO setup failed: %s", reason, esp_err_to_name(err));
-        return;
+        return SOLAR_OS_SLEEP_RESULT_REJECTED;
     }
     if (!wait_sleep_wake_released_stable(false, KEY_RELEASE_STABLE_MS, SLEEP_WAKE_RELEASE_TIMEOUT_MS)) {
         SOLAR_OS_LOGW(TAG, "%s: sleep cancelled, key release was not stable", reason);
@@ -1277,7 +1294,7 @@ static void enter_sleep(const char *reason, bool deep_sleep)
         key_long_press_fired = false;
         key_pressed_ms = millis_u32();
         solar_os_power_note_activity(key_pressed_ms);
-        return;
+        return SOLAR_OS_SLEEP_RESULT_REJECTED;
     }
 
     update_status();
@@ -1295,7 +1312,7 @@ static void enter_sleep(const char *reason, bool deep_sleep)
                       "%s: explicit sleep power policy failed: %s",
                       reason,
                       esp_err_to_name(err));
-        return;
+        return SOLAR_OS_SLEEP_RESULT_REJECTED;
     }
 
     (void)esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
@@ -1307,7 +1324,7 @@ static void enter_sleep(const char *reason, bool deep_sleep)
         SOLAR_OS_LOGW(TAG, "sleep RTC wake GPIO setup failed: %s", esp_err_to_name(err));
         sleep_wake_restore_gpio();
         (void)solar_os_power_end_explicit_sleep();
-        return;
+        return SOLAR_OS_SLEEP_RESULT_REJECTED;
     }
 
     if (!wait_sleep_wake_released_stable(true, KEY_RELEASE_STABLE_MS, SLEEP_WAKE_RELEASE_TIMEOUT_MS)) {
@@ -1318,7 +1335,7 @@ static void enter_sleep(const char *reason, bool deep_sleep)
         key_long_press_fired = false;
         key_pressed_ms = millis_u32();
         solar_os_power_note_activity(key_pressed_ms);
-        return;
+        return SOLAR_OS_SLEEP_RESULT_REJECTED;
     }
 
     err = esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
@@ -1326,7 +1343,7 @@ static void enter_sleep(const char *reason, bool deep_sleep)
         SOLAR_OS_LOGW(TAG, "sleep RTC power setup failed: %s", esp_err_to_name(err));
         sleep_wake_restore_gpio();
         (void)solar_os_power_end_explicit_sleep();
-        return;
+        return SOLAR_OS_SLEEP_RESULT_REJECTED;
     }
 
     uint64_t wake_mask = SLEEP_WAKE_MASK;
@@ -1364,22 +1381,24 @@ static void enter_sleep(const char *reason, bool deep_sleep)
     err = configure_rtc_wakeup(wake_mask, SLEEP_WAKE_MODE);
     if (err != ESP_OK) {
         SOLAR_OS_LOGW(TAG, "sleep wake source setup failed: %s", esp_err_to_name(err));
-        (void)esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
-        if (rtc_wake_gpio != SOLAR_OS_RTC_INTERRUPT_GPIO_NONE) {
-            (void)rtc_gpio_deinit((gpio_num_t)rtc_wake_gpio);
-        }
-        (void)esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_AUTO);
-        sleep_wake_restore_gpio();
-        (void)solar_os_power_end_explicit_sleep();
-        return;
+        sleep_setup_cancel(rtc_wake_gpio);
+        return SOLAR_OS_SLEEP_RESULT_REJECTED;
     }
 
     uint64_t schedule_wake_us = 0;
-    if (solar_os_schedule_next_wake_us(&schedule_wake_us)) {
-        const esp_err_t timer_err = esp_sleep_enable_timer_wakeup(schedule_wake_us);
+    const bool has_schedule_wake =
+        solar_os_schedule_next_wake_us(&schedule_wake_us);
+    const uint64_t timer_wake_us = solar_os_sleep_timer_deadline_us(
+        app_wake_us, has_schedule_wake, schedule_wake_us);
+    if (timer_wake_us > 0U) {
+        const esp_err_t timer_err = esp_sleep_enable_timer_wakeup(timer_wake_us);
         if (timer_err != ESP_OK) {
-            SOLAR_OS_LOGW(TAG, "schedule timer wake setup failed: %s",
+            SOLAR_OS_LOGW(TAG, "sleep timer wake setup failed: %s",
                           esp_err_to_name(timer_err));
+            if (app_wake_us > 0U) {
+                sleep_setup_cancel(rtc_wake_gpio);
+                return SOLAR_OS_SLEEP_RESULT_REJECTED;
+            }
         }
     }
 
@@ -1388,27 +1407,25 @@ static void enter_sleep(const char *reason, bool deep_sleep)
         const esp_err_t ble_sleep_err =
             solar_os_ble_keyboard_prepare_sleep(BLE_SLEEP_DISCONNECT_TIMEOUT_MS);
         if (ble_sleep_err != ESP_OK) {
+            solar_os_sleep_result_t result = SOLAR_OS_SLEEP_RESULT_REJECTED;
             if (ble_sleep_err == ESP_ERR_NOT_FINISHED) {
                 deferred_sleep_pending = true;
                 deferred_sleep_deep = deep_sleep;
+                deferred_sleep_app_wake_us = app_wake_us;
+                deferred_sleep_app_pending = app_wake_us > 0U;
                 strlcpy(deferred_sleep_reason,
                         reason != NULL ? reason : "deferred sleep",
                         sizeof(deferred_sleep_reason));
                 SOLAR_OS_LOGI(TAG,
                               "BLE keyboard reconnect is stopping; sleep deferred");
+                result = SOLAR_OS_SLEEP_RESULT_DEFERRED;
             } else {
                 SOLAR_OS_LOGW(TAG,
                               "BLE keyboard sleep prepare failed, cancelling sleep: %s",
                               esp_err_to_name(ble_sleep_err));
             }
-            (void)esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
-            if (rtc_wake_gpio != SOLAR_OS_RTC_INTERRUPT_GPIO_NONE) {
-                (void)rtc_gpio_deinit((gpio_num_t)rtc_wake_gpio);
-            }
-            (void)esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_AUTO);
-            sleep_wake_restore_gpio();
-            (void)solar_os_power_end_explicit_sleep();
-            return;
+            sleep_setup_cancel(rtc_wake_gpio);
+            return result;
         }
     }
 #endif
@@ -1495,11 +1512,33 @@ static void enter_sleep(const char *reason, bool deep_sleep)
 #endif
     key_ignore_until_released = key_button_is_pressed();
 
+    solar_os_sleep_result_t result = SOLAR_OS_SLEEP_RESULT_REJECTED;
     if (err == ESP_OK) {
         SOLAR_OS_LOGI(TAG,
                       "wake from light sleep: cause=%d ext1=0x%016" PRIx64,
                       (int)wake_cause,
                       wake_ext1);
+        switch (wake_cause) {
+        case ESP_SLEEP_WAKEUP_TIMER:
+            result = SOLAR_OS_SLEEP_RESULT_TIMER;
+            break;
+        case ESP_SLEEP_WAKEUP_EXT0:
+            result = SOLAR_OS_SLEEP_RESULT_KEY;
+            break;
+        case ESP_SLEEP_WAKEUP_EXT1:
+            if ((wake_mask & KEY_WAKE_MASK) != 0U &&
+                (wake_ext1 & KEY_WAKE_MASK) != 0U) {
+                result = SOLAR_OS_SLEEP_RESULT_KEY;
+            } else if (solar_os_sleep_ext1_has_gpio(wake_ext1, rtc_wake_gpio)) {
+                result = SOLAR_OS_SLEEP_RESULT_RTC;
+            } else {
+                result = SOLAR_OS_SLEEP_RESULT_EXT1;
+            }
+            break;
+        default:
+            result = SOLAR_OS_SLEEP_RESULT_EXT1;
+            break;
+        }
         solar_os_power_note_sleep_exit(now_ms, (int)wake_cause, wake_ext1, true);
     } else {
         SOLAR_OS_LOGW(TAG, "light sleep rejected: %s", esp_err_to_name(err));
@@ -1560,11 +1599,34 @@ static void enter_sleep(const char *reason, bool deep_sleep)
     solar_os_tdeck_keyboard_resume();
 #endif
     update_status();
+    return result;
+}
+
+static void enter_sleep(const char *reason, bool deep_sleep)
+{
+    (void)enter_sleep_with_deadline(reason, deep_sleep, 0U);
+}
+
+static solar_os_sleep_result_t enter_sleep_until(const char *reason,
+                                                 uint32_t duration_ms)
+{
+    if (!solar_os_sleep_duration_valid(duration_ms)) {
+        return SOLAR_OS_SLEEP_RESULT_REJECTED;
+    }
+    if (!solar_os_sleep_usb_gate(usb_host_connected())) {
+        SOLAR_OS_LOGI(TAG, "%s: light sleep refused: USB host connected", reason);
+        return SOLAR_OS_SLEEP_RESULT_USB;
+    }
+#if SOLAR_OS_PACKAGE_JOB_SCREEN_KEYBOARD
+    solar_os_screen_keyboard_hide();
+#endif
+    return enter_sleep_with_deadline(reason, false,
+                                     (uint64_t)duration_ms * 1000ULL);
 }
 
 static void enter_light_sleep(const char *reason)
 {
-    if (usb_host_connected()) {
+    if (!solar_os_sleep_usb_gate(usb_host_connected())) {
         SOLAR_OS_LOGI(TAG, "%s: light sleep refused: USB host connected", reason);
         return;
     }
@@ -1594,12 +1656,20 @@ static void maybe_enter_deferred_sleep(void)
 
     char reason[SLEEP_REASON_MAX];
     const bool deep_sleep = deferred_sleep_deep;
+    const uint64_t app_wake_us = deferred_sleep_app_wake_us;
+    const bool app_pending = deferred_sleep_app_pending;
     strlcpy(reason, deferred_sleep_reason, sizeof(reason));
     deferred_sleep_pending = false;
     deferred_sleep_deep = false;
     deferred_sleep_reason[0] = '\0';
+    deferred_sleep_app_wake_us = 0;
+    deferred_sleep_app_pending = false;
     SOLAR_OS_LOGI(TAG, "%s: deferred sleep is ready", reason);
-    enter_sleep(reason, deep_sleep);
+    const solar_os_sleep_result_t result =
+        enter_sleep_with_deadline(reason, deep_sleep, app_wake_us);
+    if (!deferred_sleep_pending && app_pending) {
+        solar_os_context_complete_sleep_until(&os_ctx, result);
+    }
 }
 
 static void handle_key_pairing(void)
@@ -2544,6 +2614,14 @@ static void process_app_requests(void)
 
     if (solar_os_context_take_sleep_request(&os_ctx)) {
         enter_light_sleep("shell sleep");
+    }
+    uint32_t sleep_until_ms = 0;
+    if (solar_os_context_take_sleep_until_request(&os_ctx, &sleep_until_ms)) {
+        const solar_os_sleep_result_t result =
+            enter_sleep_until("app sleep", sleep_until_ms);
+        if (result != SOLAR_OS_SLEEP_RESULT_DEFERRED) {
+            solar_os_context_complete_sleep_until(&os_ctx, result);
+        }
     }
     if (solar_os_context_take_deep_sleep_request(&os_ctx)) {
         enter_deep_sleep("deepsleep command");

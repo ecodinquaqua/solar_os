@@ -256,6 +256,10 @@ void solar_os_context_init(solar_os_context_t *ctx,
     ctx->sleep_requested = false;
     ctx->deep_sleep_requested = false;
     ctx->suspend_requested = false;
+    ctx->sleep_until_requested = false;
+    ctx->sleep_until_ms = 0;
+    ctx->sleep_until_completed = false;
+    ctx->sleep_until_result = SOLAR_OS_SLEEP_RESULT_NONE;
     ctx->session_request = SOLAR_OS_SESSION_REQUEST_NONE;
     ctx->session_request_id = 0;
     ctx->session_list_fn = NULL;
@@ -522,6 +526,10 @@ esp_err_t solar_os_context_request_launch_ex(solar_os_context_t *ctx,
     ctx->sleep_requested = false;
     ctx->deep_sleep_requested = false;
     ctx->suspend_requested = false;
+    ctx->sleep_until_requested = false;
+    ctx->sleep_until_ms = 0;
+    ctx->sleep_until_completed = false;
+    ctx->sleep_until_result = SOLAR_OS_SLEEP_RESULT_NONE;
     ctx->graphics_active = false;
     return ESP_OK;
 }
@@ -606,6 +614,69 @@ bool solar_os_context_take_sleep_request(solar_os_context_t *ctx)
 
     ctx->sleep_requested = false;
     return true;
+}
+
+void solar_os_context_request_sleep_until(solar_os_context_t *ctx,
+                                          uint32_t duration_ms)
+{
+    if (ctx == NULL || !solar_os_sleep_duration_valid(duration_ms)) {
+        return;
+    }
+    __atomic_store_n(&ctx->sleep_until_completed, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx->sleep_until_result,
+                     SOLAR_OS_SLEEP_RESULT_NONE,
+                     __ATOMIC_RELAXED);
+    ctx->sleep_until_ms = duration_ms;
+    __atomic_store_n(&ctx->sleep_until_requested, true, __ATOMIC_RELEASE);
+}
+
+bool solar_os_context_take_sleep_until_request(solar_os_context_t *ctx,
+                                               uint32_t *duration_ms)
+{
+    if (ctx == NULL ||
+        !__atomic_exchange_n(&ctx->sleep_until_requested, false,
+                             __ATOMIC_ACQ_REL)) {
+        return false;
+    }
+    if (duration_ms != NULL) {
+        *duration_ms = ctx->sleep_until_ms;
+    }
+    return true;
+}
+
+bool solar_os_context_cancel_sleep_until_request(solar_os_context_t *ctx)
+{
+    if (ctx == NULL) {
+        return false;
+    }
+    return __atomic_exchange_n(&ctx->sleep_until_requested, false,
+                               __ATOMIC_ACQ_REL);
+}
+
+bool solar_os_context_take_sleep_until_result(
+    solar_os_context_t *ctx,
+    solar_os_sleep_result_t *result)
+{
+    if (ctx == NULL ||
+        !__atomic_load_n(&ctx->sleep_until_completed, __ATOMIC_ACQUIRE)) {
+        return false;
+    }
+    if (result != NULL) {
+        *result = __atomic_load_n(&ctx->sleep_until_result, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&ctx->sleep_until_completed, false, __ATOMIC_RELEASE);
+    return true;
+}
+
+void solar_os_context_complete_sleep_until(
+    solar_os_context_t *ctx,
+    solar_os_sleep_result_t result)
+{
+    if (ctx == NULL) {
+        return;
+    }
+    __atomic_store_n(&ctx->sleep_until_result, result, __ATOMIC_RELAXED);
+    __atomic_store_n(&ctx->sleep_until_completed, true, __ATOMIC_RELEASE);
 }
 
 void solar_os_context_request_deep_sleep(solar_os_context_t *ctx)

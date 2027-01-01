@@ -236,6 +236,7 @@ TARGETS += io_layout_can_test
 TARGETS += batmon_job_test
 TARGETS += power_key_test power_key_wired_test power_key_input_test power_key_custom_test
 TARGETS += usb_power_profile_test
+TARGETS += sleep_api_test
 
 shell_table_test: shell_table_test.c $(ROOT)/src/shell/solar_os_shell_io.c $(ROOT)/src/shell/solar_os_shell_io.h
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -ffunction-sections -fdata-sections \
@@ -274,6 +275,9 @@ usb_power_profile_test: override CFLAGS += -DCONFIG_PM_ENABLE=1 -DCONFIG_FREERTO
 usb_power_profile_test: usb_power_profile_test.c $(ROOT)/src/services/solar_os_power.c $(ROOT)/src/services/solar_os_power.h $(wildcard power_stubs/*.h)
 	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Ipower_stubs -I. \
 		-I$(ROOT)/src/services usb_power_profile_test.c -Wl,--gc-sections -o $@
+
+sleep_api_test: sleep_api_test.c $(ROOT)/src/services/solar_os_sleep.h
+	$(CC) $(CFLAGS) -I$(ROOT)/src/services sleep_api_test.c -o $@
 
 epd_ssd1683_waveform_test: epd_ssd1683_waveform_test.c $(ROOT)/src/drivers/epd_ssd1683_waveform.c $(ROOT)/src/drivers/epd_ssd1683_waveform.h
 	$(CC) $(CFLAGS) -I$(ROOT)/src/drivers epd_ssd1683_waveform_test.c $(ROOT)/src/drivers/epd_ssd1683_waveform.c -o $@
@@ -1862,6 +1866,7 @@ test: $(TARGETS)
 	./power_key_input_test
 	./power_key_custom_test
 	./usb_power_profile_test
+	./sleep_api_test
 	./terminal_preferences_test
 	./tui_widgets_test
 	./wireguard_crypto_test

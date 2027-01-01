@@ -408,7 +408,10 @@ resumes the display and restores the selected profile. Releasing a held key or
 automatic key repeat does not resume the display. `power status` shows
 the selected profile, effective profile, suspend state, and whether a USB host
 is connected. While a USB host is attached, light sleep is refused even when
-the selected profile enables automatic light sleep.
+the selected profile enables automatic light sleep. `Light sleep count`,
+`Last sleep`, and `Last wake` describe explicit light-sleep transitions only
+(`sleep`, the display-shell idle timer, and foreground `solaros.sleep_ms`);
+automatic tickless idle is not counted.
 
 `power key` is an alias for the KEY settings exposed by `setterm powerkey`.
 Without `short` or `long`, an action changes the short press for compatibility.
